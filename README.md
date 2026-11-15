@@ -5,7 +5,7 @@
 <h1 align="center">Vadic</h1>
 
 <p align="center">
-  Push-to-talk dictation for macOS that runs entirely on your Mac.<br>
+  Push-to-talk dictation for macOS with GPU recognition on GX10 or your Mac.<br>
   Hold a key, speak, release: the text is typed into whatever field has focus.
 </p>
 
@@ -20,7 +20,7 @@
 
 ## Features
 
-- **Local and private.** Speech is recognized on your Mac by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`large-v3-turbo`) on the GPU. No audio or text leaves the machine.
+- **Your own GPU.** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`large-v3-turbo`) runs on your GX10 over the local network by default, with local recognition on your Mac as the fallback. **Use Local Whisper** in the menu keeps recognition entirely on the Mac.
 - **Works in any app.** Text is typed as keystrokes, so it lands in browsers, chats, editors and terminals, and your clipboard stays untouched.
 - **Your vocabulary.** Terms you list keep their spelling, and replacement rules fix words the model keeps getting wrong.
 - **Quiet microphones are fine.** Recordings are normalized before recognition, and voice activity detection drops noise so a cough or a key click never turns into made-up text.
@@ -57,6 +57,9 @@ Update with `brew upgrade --cask vadic`: Vadic notices the new version and resta
 
 ## Usage
 
+For GX10 recognition, set up [the server and LAN client](docs/GX10-WHISPER.md) once.
+For entirely local recognition, enable **Use Local Whisper** in the menu.
+
 1. Put the cursor where the text should go.
 2. **Hold the right Option key** and speak.
 3. **Release.** The overlay shows *Transcribing…*, then the text is typed in.
@@ -68,7 +71,7 @@ Tips:
 - A recording stops by itself after 20 minutes and is transcribed as usual.
 - If typing fails, the text is left on the clipboard, so nothing you said is lost.
 
-The menu-bar icon shows the state: ready, transcribing, downloading or an error. Its menu has the last dictation, **Open Config**, **Reload Config**, **Open History**, **Launch at Login** and **Quit Vadic**.
+The menu-bar icon shows the state: ready, transcribing, downloading or an error. Its menu has the last dictation, **Open Config**, **Reload Config**, **Open History**, **Use Local Whisper**, **Launch at Login** and **Quit Vadic**. Mode changes during a dictation apply after it finishes.
 
 Vadic starts with macOS: on its first launch it adds itself to System Settings → General → Login Items. Uncheck **Launch at Login** in its menu, or switch it off in System Settings, and it stays off. Install Vadic in `/Applications` before the first launch (Homebrew does), so the login item points at its final location.
 
@@ -94,7 +97,13 @@ Settings live in `~/Library/Application Support/Vadic/config.json`, created on f
 | `historyRetentionDays` | `30` | Delete history entries older than this; `0` keeps them forever |
 | `engine.modelPath` | `Models/ggml-large-v3-turbo-q5_0.bin` | Whisper model |
 | `engine.vadModelPath` | `Models/ggml-silero-v5.1.2.bin` | Voice-activity model; `null` turns VAD off |
-| `engine.serverURL` | `http://127.0.0.1:8178` | Where Vadic runs `whisper-server` |
+| `engine.serverURL` | from private `.env` at install/build time | Direct GX10 LAN endpoint |
+| `engine.startServer` | `false` | Start a local server; the menu sets this to `true` and the URL to `http://127.0.0.1:8178` in local mode |
+
+Set up the GX10 service and LAN client using [these instructions](docs/GX10-WHISPER.md).
+Existing configurations keep their saved values; the client setup selects the server without changing your vocabulary or other preferences.
+When the remote server is unreachable or busy with Studio work, Vadic falls back to local `whisper-cli` and reports the reason.
+Switching off **Use Local Whisper** restores the configured LAN address; custom server addresses can be entered in the config.
 
 ## Files
 
@@ -109,10 +118,24 @@ Everything is under `~/Library/Application Support/Vadic/`:
 
 Requires Xcode 26 (Swift 6.2) and `brew install whisper-cpp`.
 
+Copy `.env.example` to `.env` and set the SSH host/user/port, server port and
+deployment directory. `.env` is ignored by Git and is not included in the Docker image.
+
 ```sh
-./scripts/build-app.sh      # → build/Vadic.app
-open build/Vadic.app
+make install               # GX10 Docker server over SSH + LAN configuration + Mac app
+make deploy                # update an already installed GX10 Docker server over SSH
+make install-app           # only build/install/restart the Mac app
+make load                  # load the GPU service over SSH
+make unload                # unload it and release GPU memory
+make status                # remote Docker status
 ```
+
+All connection settings live in the private `.env`; the client installer and app
+build take the LAN endpoint from it, and Compose reads the deployed copy.
+Use `make build` for just `build/Vadic.app`, or `make help` for all targets.
+SSH is used only for administration commands. Vadic connects directly over HTTP
+and needs no SSH key, passphrase, Keychain entry or background tunnel.
+A bundle built without deployment configuration uses the local engine by default.
 
 Ad-hoc builds pin the code signature's designated requirement to the bundle id, so macOS keeps the permissions across rebuilds. Set `SIGN_IDENTITY=<certificate>` to sign with a real certificate.
 

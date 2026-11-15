@@ -21,6 +21,8 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Vadic records your voice while you hold the hotkey and turns it into text on this Mac.</string>
+	<string>Vadic records your voice while you hold the hotkey and transcribes it on your GX10 server or locally on this Mac.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Vadic connects to your GX10 speech server on your local network.</string>
 </dict>
 </plist>

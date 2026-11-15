@@ -12,6 +12,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/Vadic "$app/Contents/MacOS/"
 cp Resources/AppIcon.icns "$app/Contents/Resources/"
 cp Resources/Info.plist "$app/Contents/"
+if [ -n "${GX10_HOST:-}" ] && [ -n "${GX10_PORT:-}" ]; then
+  plutil -replace VadicServerURL -string "http://$GX10_HOST:$GX10_PORT" "$app/Contents/Info.plist"
+fi
 # Release builds stamp the version from the tag (VERSION=1.2.0) and the CI run number (BUILD=42).
 if [ -n "${VERSION:-}" ]; then plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"; fi
 if [ -n "${BUILD:-}" ]; then plutil -replace CFBundleVersion -string "$BUILD" "$app/Contents/Info.plist"; fi

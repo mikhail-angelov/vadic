@@ -1,0 +1,27 @@
+name: vadic-asr
+services:
+  whisper:
+    image: vadic-whisper:5922450-cuda13
+    build: .
+    network_mode: host
+    environment:
+      VADIC_BIND_HOST: ${GX10_HOST:?Set GX10_HOST in .env}
+      VADIC_BIND_PORT: ${GX10_PORT:?Set GX10_PORT in .env}
+    gpus: all
+    restart: unless-stopped
+    volumes:
+      - ./models:/models:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m
+    stop_grace_period: 5s
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os, urllib.request; urllib.request.urlopen('http://' + os.environ['VADIC_BIND_HOST'] + ':' + os.environ['VADIC_BIND_PORT'] + '/health', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "2"

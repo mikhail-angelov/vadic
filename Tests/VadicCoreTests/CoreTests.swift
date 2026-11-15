@@ -32,6 +32,21 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(loaded.muteWhileRecording, defaults.muteWhileRecording)
     }
 
+    func testLocalModeKeepsConfiguredRemoteEndpoint() throws {
+        let dir = try tempDir()
+        var engine = Config.defaults(paths: Paths(root: dir, voiceInkModels: dir)).engine
+        let remote = URL(string: "http://server.example:19000")!
+        engine.serverURL = remote
+        engine.startServer = false
+
+        engine.useLocalWhisper(true)
+        XCTAssertTrue(engine.startServer)
+        XCTAssertEqual(engine.serverURL, EngineConfig.localServerURL)
+        engine.useLocalWhisper(false)
+        XCTAssertFalse(engine.startServer)
+        XCTAssertEqual(engine.serverURL, remote)
+    }
+
     func testPromptIsStyleSentencePlusVocabulary() throws {
         let dir = try tempDir()
         var config = Config.defaults(paths: Paths(root: dir, voiceInkModels: dir))

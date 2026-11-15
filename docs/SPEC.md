@@ -23,7 +23,7 @@ VoiceInk is installed and used daily, but we want our own tool for three reasons
 | Decision | Why |
 |---|---|
 | macOS + Swift, SPM | Menu bar, overlay, Accessibility and call-audio capture are native APIs; from Go only through cgo |
-| Engine: `whisper.cpp` (Homebrew) | MIT, runs on the M1 GPU through Metal |
+| Engine: `whisper.cpp` | MIT; GX10 CUDA server over LAN by default, Homebrew Metal server as a menu option, local CLI as fallback. Deployment: `docs/GX10-WHISPER.md` |
 | Keep `whisper-server` running | Loading `large-v3-turbo` costs more than transcribing a phrase; the CLI pays that on every phrase |
 | Models are downloaded on first launch; `whisper.cpp` comes from Homebrew | A 574 MB model inside the bundle would weigh down every rebuild. A model VoiceInk already downloaded is reused. Embedding libwhisper in-process like VoiceInk is an architecture change with no quality gain |
 | Peak-normalize the recording before recognition (−0.1 dBFS) | The microphone records quietly (peaks −13…−24 dBFS) and Whisper drops quiet words and whole phrases (measured in §4). VoiceInk does the same |
@@ -88,7 +88,7 @@ VoiceInk is GPL-3.0: none of its code is copied in any form, only ideas.
 | R2 | Push-to-talk: hold the key to record, release to insert | Works by holding; an accidental short press without speech inserts **nothing** and leaves no garbage |
 | R3 | State indication | Idle / recording / processing are visible. While recording a timer runs: in the overlay (`overlay: true`, default; the menu-bar icon steps aside and macOS shows its own microphone indicator) or as a red menu-bar icon with a timer (`overlay: false`) |
 | R4 | Vocabulary | With the prompt on a live `whisper-server`, the phrase "…смотрю dependency-cruiser" is recognized with the term spelled right |
-| R5 | Config in Application Support | The file is read and written; missing keys fall back to defaults. The server is local only, there are no access keys |
+| R5 | Config in Application Support | The file is read and written; missing keys fall back to defaults. Default: GX10 through direct LAN HTTP; the menu can select local recognition. Local CLI remains the fallback. See `docs/GX10-WHISPER.md` |
 | R6 | History | Every dictation gets its own folder with audio and text; keeping audio can be switched off |
 | R7 | Permissions | On launch the app checks Microphone and Accessibility itself and explains what is missing |
 | R8 | Phase 2: progressive display | While speaking, the text grows in the overlay; nothing is written into the field until the key is released |

@@ -36,6 +36,16 @@ final class AppController: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.open(paths.history)
         }
         ui.onPermissions = { Permissions.explainMissing() }
+        ui.onToggleLocalWhisper = { [unowned self] in
+            guard var updated = self.config else { return }
+            updated.engine.useLocalWhisper(!updated.engine.startServer)
+            do {
+                try ConfigStore.save(updated, to: paths.config)
+                requestReload()
+            } catch {
+                display(.error("could not save Whisper mode: \(error.localizedDescription)"))
+            }
+        }
         ui.onToggleLaunchAtLogin = { [unowned self] in
             do { try LaunchAtLogin.toggle() } catch { display(.error("launch at login: \(error.localizedDescription)")) }
         }
@@ -109,6 +119,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         if !config.overlay { overlay?.show(.idle) }
         overlay = config.overlay ? (overlay ?? Overlay()) : nil
         ui.overlayShowsRecording = config.overlay
+        ui.usesLocalWhisper = config.engine.startServer
         recorder.onLevel = { [weak self] in self?.overlay?.push(level: $0) }
 
         hotkey?.stop()

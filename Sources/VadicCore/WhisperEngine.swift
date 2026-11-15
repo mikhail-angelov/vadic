@@ -101,8 +101,9 @@ public actor WhisperEngine {
     }
 
     private func isServerReachable() async -> Bool {
-        let request = URLRequest(url: config.serverURL, timeoutInterval: 1)
-        return (try? await session.data(for: request)) != nil
+        let request = URLRequest(url: config.serverURL.appending(path: "health"), timeoutInterval: 1)
+        guard let (_, response) = try? await session.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
     }
 
     private func launchServer() throws {

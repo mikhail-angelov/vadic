@@ -2,3 +2,10 @@
 build/
 .DS_Store
 dist/
+deploy/gx10/runtime/
+deploy/gx10/models/
+deploy/gx10/source/
+__pycache__/
+.env
+.env.*
+!.env.example

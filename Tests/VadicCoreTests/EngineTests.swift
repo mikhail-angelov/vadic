@@ -209,6 +209,7 @@ final class EngineTests: XCTestCase {
         let dir = try tempDir()
         var config = Config.defaults(paths: .standard)
         config.engine.serverURL = URL(string: "http://127.0.0.1:8179")!
+        config.engine.startServer = true
         let wav = Bundle.module.url(forResource: "Fixtures/vocabulary-ru", withExtension: "wav")!
         let engine = WhisperEngine(config: config.engine, language: "ru", prompt: config.prompt, serverLog: dir.appending(path: "s.log"))
         defer { Task { await engine.shutdown() } }
@@ -218,6 +219,19 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(result.engine, "server", result.fallbackReason ?? "")
         XCTAssertTrue(result.text.contains("dependency-cruiser"), result.text)
         XCTAssertTrue(result.text.contains("Qdrant"), result.text)
+
+        // An unreachable GPU server must still produce usable text through the real local CLI.
+        var offline = config.engine
+        offline.serverURL = URL(string: "http://127.0.0.1:65530")!
+        offline.startServer = false
+        let fallback = WhisperEngine(config: offline, language: config.language, prompt: config.prompt)
+        defer { Task { await fallback.shutdown() } }
+        let local = try await fallback.transcribe(wav)
+        let text = Replacer.apply(config.replacements, to: local.text)
+        XCTAssertEqual(local.engine, "cli")
+        XCTAssertNotNil(local.fallbackReason)
+        XCTAssertTrue(text.contains("dependency-cruiser"), text)
+        XCTAssertTrue(text.contains("Qdrant"), text)
     }
 
     private func engineConfig(dir: URL) -> EngineConfig {

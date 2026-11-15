@@ -11,6 +11,15 @@ public enum HotkeyKey: String, Codable, Sendable {
 }
 
 public struct EngineConfig: Codable, Equatable, Sendable {
+    /// Private connection details are stamped into the built bundle from .env.
+    /// A build without deployment configuration uses the local engine.
+    public static var defaultServerURL: URL {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: "VadicServerURL") as? String,
+              let url = URL(string: value) else { return localServerURL }
+        return url
+    }
+    public static let localServerURL = URL(string: "http://127.0.0.1:8178")!
+
     public var serverURL: URL
     public var startServer: Bool
     public var serverBinary: String
@@ -19,6 +28,19 @@ public struct EngineConfig: Codable, Equatable, Sendable {
     public var timeoutSec: Double
     /// Silero VAD model (ggml-silero-*.bin). When set, whisper skips non-speech parts.
     public var vadModelPath: String?
+    /// Remember the configured endpoint while local recognition is selected.
+    public var remoteServerURL: URL? = nil
+
+    public mutating func useLocalWhisper(_ enabled: Bool) {
+        if enabled {
+            if !startServer { remoteServerURL = serverURL }
+            serverURL = Self.localServerURL
+            startServer = true
+        } else {
+            serverURL = remoteServerURL ?? Self.defaultServerURL
+            startServer = serverURL == Self.localServerURL
+        }
+    }
 }
 
 /// Fixes what the model keeps getting wrong: any of `from` (case-insensitive, whole words,
@@ -94,8 +116,8 @@ public struct Config: Codable, Equatable, Sendable {
             maxRecordingMinutes: 20,
             silenceThresholdDb: -45,
             engine: EngineConfig(
-                serverURL: URL(string: "http://127.0.0.1:8178")!,
-                startServer: true,
+                serverURL: EngineConfig.defaultServerURL,
+                startServer: EngineConfig.defaultServerURL == EngineConfig.localServerURL,
                 serverBinary: "/opt/homebrew/bin/whisper-server",
                 cliBinary: "/opt/homebrew/bin/whisper-cli",
                 modelPath: model.path,
