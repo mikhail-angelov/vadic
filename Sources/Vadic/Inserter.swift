@@ -13,9 +13,7 @@ enum Inserter {
         case .paste:
             try await paste(text)
         case .clipboard:
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            copyToClipboard(text)
             return false
         }
         if pressReturn {
@@ -23,6 +21,13 @@ enum Inserter {
             postKey(36)
         }
         return true
+    }
+
+    @discardableResult
+    static func copyToClipboard(_ text: String) -> Bool {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
     }
 
     /// Types the text as Unicode keystrokes: layout-independent and leaves the clipboard alone.
@@ -53,7 +58,7 @@ enum Inserter {
         item.setString(text, forType: .string)
         // Tells clipboard managers to skip this entry.
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-        pasteboard.writeObjects([item])
+        let written = pasteboard.writeObjects([item])
         let ours = pasteboard.changeCount
         defer {
             // Restore on cancellation too, without clobbering something the user copied meanwhile.
@@ -62,7 +67,9 @@ enum Inserter {
                 if !saved.isEmpty { pasteboard.writeObjects(saved) }
             }
         }
-        postCommandV()
+        guard written, postKey(9, flags: .maskCommand) else {
+            throw EngineError("could not send the paste command")
+        }
         try await Task.sleep(for: .milliseconds(400))
     }
 
@@ -82,16 +89,15 @@ enum Inserter {
         }
     }
 
-    private static func postCommandV() {
-        postKey(9, flags: .maskCommand)
-    }
-
-    private static func postKey(_ key: CGKeyCode, flags: CGEventFlags = []) {
+    @discardableResult
+    private static func postKey(_ key: CGKeyCode, flags: CGEventFlags = []) -> Bool {
         let source = CGEventSource(stateID: .privateState)
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
-            event?.flags = flags
-            event?.post(tap: .cghidEventTap)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
+        for event in [down, up] {
+            event.flags = flags
+            event.post(tap: .cghidEventTap)
         }
+        return true
     }
 }

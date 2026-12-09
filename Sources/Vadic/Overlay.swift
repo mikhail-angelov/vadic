@@ -43,12 +43,30 @@ final class Overlay {
             model.phase = .processing
         case .downloading(let fraction):
             model.phase = .downloading(fraction)
+        case .savedAfterFallback(let engine, let reason):
+            model.phase = .savedAfterFallback(engine: engine, reason: reason)
+            scheduleHide(after: 3)
         case .error(let message):
             model.phase = .error(message)
-            hideTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.hide() }
-            }
+            scheduleHide(after: 3)
         }
+        present()
+    }
+
+    func showNotice(_ message: String, symbol: String) {
+        model.phase = .notice(message, symbol: symbol)
+        scheduleHide(after: 1.2)
+        present()
+    }
+
+    private func scheduleHide(after delay: TimeInterval) {
+        hideTimer?.invalidate()
+        hideTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hide() }
+        }
+    }
+
+    private func present() {
         wantsVisible = true
         if !panel.isVisible {
             position()
@@ -93,7 +111,9 @@ final class OverlayModel {
         case recording(since: Date)
         case processing
         case downloading(Double)
+        case savedAfterFallback(engine: String, reason: String)
         case error(String)
+        case notice(String, symbol: String)
     }
 
     static let barCount = 24
@@ -123,9 +143,26 @@ private struct OverlayView: View {
                 ProgressView(value: fraction).frame(width: 120)
                 Text("Downloading model… \(Int(fraction * 100))%")
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
+            case .savedAfterFallback(let engine, let reason):
+                Label {
+                    Text("Server issue")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                }
+                .accessibilityHint(reason)
+                .font(.system(size: 12, weight: .medium))
+                Label {
+                    Text("Saved via \(engine)")
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                .font(.system(size: 12, weight: .medium))
             case .error(let message):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 Text(message).font(.system(size: 12)).lineLimit(1).truncationMode(.tail).frame(maxWidth: 280)
+            case .notice(let message, let symbol):
+                Image(systemName: symbol)
+                Text(message).font(.system(size: 12, weight: .medium))
             }
         }
         .padding(.horizontal, 14)

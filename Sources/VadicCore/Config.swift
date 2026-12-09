@@ -11,6 +11,11 @@ public enum HotkeyKey: String, Codable, Sendable {
 }
 
 public struct EngineConfig: Codable, Equatable, Sendable {
+    public struct GigaAMFallback: Codable, Equatable, Sendable {
+        public var pythonBinary: String
+        public var modelDirectory: String
+    }
+
     /// Private connection details are stamped into the built bundle from .env.
     /// A build without deployment configuration uses the local engine.
     public static var defaultServerURL: URL {
@@ -30,6 +35,7 @@ public struct EngineConfig: Codable, Equatable, Sendable {
     public var vadModelPath: String?
     /// Remember the configured endpoint while local recognition is selected.
     public var remoteServerURL: URL? = nil
+    public var gigaAMFallback: GigaAMFallback? = nil
 
     public mutating func useLocalWhisper(_ enabled: Bool) {
         if enabled {

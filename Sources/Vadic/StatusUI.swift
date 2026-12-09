@@ -8,6 +8,7 @@ final class StatusUI: NSObject {
         case recording(since: Date)
         case processing
         case downloading(Double)
+        case savedAfterFallback(engine: String, reason: String)
         case error(String)
     }
 
@@ -17,11 +18,23 @@ final class StatusUI: NSObject {
     var onPermissions: () -> Void = {}
     var onToggleLaunchAtLogin: () -> Void = {}
     var onToggleLocalWhisper: () -> Void = {}
+    var onToggleAnnotationMode: () -> Void = {}
+    var onCopyAnnotations: () -> Void = {}
+    var onPasteAnnotations: () -> Void = {}
+    var onNewAnnotationDraft: () -> Void = {}
     var usesLocalWhisper = false
+    var annotationCount = 0 {
+        didSet { annotationsItem.title = "Annotations (\(annotationCount))" }
+    }
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let stateLine = NSMenuItem()
-    private let lastLine = NSMenuItem()
+    private lazy var lastLine = action("", #selector(copyLast(_:)))
+    private let annotationsItem = NSMenuItem(title: "Annotations (0)", action: nil, keyEquivalent: "")
+    private lazy var annotationModeItem = action("Annotation Mode", #selector(toggleAnnotationMode))
+    private lazy var copyAnnotationsItem = action("Copy Annotations", #selector(copyAnnotations))
+    private lazy var pasteAnnotationsItem = action("Paste and Clear Draft", #selector(pasteAnnotations))
+    private lazy var newAnnotationDraftItem = action("New Annotation Draft…", #selector(newAnnotationDraft))
     private let permissionsItem = NSMenuItem()
     private lazy var launchAtLoginItem = action("Launch at Login", #selector(toggleLaunchAtLogin))
     private lazy var localWhisperItem = action("Use Local Whisper", #selector(toggleLocalWhisper))
@@ -30,6 +43,8 @@ final class StatusUI: NSObject {
     /// so the menu-bar icon steps aside while recording. Without the overlay it shows a timer instead.
     var overlayShowsRecording = false
     private var errorReset: Timer?
+    private var currentDisplay: Display = .idle
+    private var annotationMode = false
 
     override init() {
         super.init()
@@ -38,19 +53,33 @@ final class StatusUI: NSObject {
         let menu = NSMenu()
         menu.delegate = self
         stateLine.isEnabled = false
-        lastLine.isEnabled = false
         lastLine.isHidden = true
-        menu.addItem(stateLine)
         menu.addItem(lastLine)
+        menu.addItem(stateLine)
         menu.addItem(.separator())
+        let annotations = NSMenu(title: "Annotations")
+        annotations.addItem(annotationModeItem)
+        annotations.addItem(.separator())
+        annotations.addItem(copyAnnotationsItem)
+        annotations.addItem(pasteAnnotationsItem)
+        annotations.addItem(newAnnotationDraftItem)
+        annotationsItem.submenu = annotations
+        menu.addItem(annotationsItem)
+
+        let configuration = NSMenu(title: "Configuration")
+        configuration.addItem(action("Open Config", #selector(openConfig)))
+        configuration.addItem(action("Reload Config", #selector(reloadConfig)))
+        configuration.addItem(.separator())
+        configuration.addItem(localWhisperItem)
+        configuration.addItem(launchAtLoginItem)
+        let configurationItem = NSMenuItem(title: "Configuration", action: nil, keyEquivalent: "")
+        configurationItem.submenu = configuration
+        menu.addItem(configurationItem)
+
         permissionsItem.target = self
         permissionsItem.action = #selector(permissions)
         menu.addItem(permissionsItem)
-        menu.addItem(action("Open Config", #selector(openConfig)))
-        menu.addItem(action("Reload Config", #selector(reloadConfig)))
         menu.addItem(action("Open History", #selector(openHistory)))
-        menu.addItem(localWhisperItem)
-        menu.addItem(launchAtLoginItem)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Vadic", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
@@ -58,6 +87,7 @@ final class StatusUI: NSObject {
     }
 
     func show(_ display: Display) {
+        currentDisplay = display
         timer?.invalidate()
         timer = nil
         errorReset?.invalidate()
@@ -71,8 +101,9 @@ final class StatusUI: NSObject {
         button.title = ""
 
         switch display {
-        case .idle:
-            setIcon("mic", "Vadic: ready")
+        case .idle, .savedAfterFallback:
+            currentDisplay = .idle
+            setIcon(annotationMode ? "doc.text" : "mic", annotationMode ? "Vadic: annotations" : "Vadic: dictation")
             stateLine.title = "Ready: hold the key and speak"
         case .recording(let since):
             setIcon("mic.fill", "Vadic: recording", color: .systemRed)
@@ -101,7 +132,28 @@ final class StatusUI: NSObject {
         }
     }
 
+    func setAnnotationMode(_ enabled: Bool) {
+        annotationMode = enabled
+        annotationModeItem.state = enabled ? .on : .off
+        if case .idle = currentDisplay { show(.idle) }
+    }
+
+    func setRegisteredShortcuts(_ registered: Set<AnnotationShortcut>) {
+        let shortcuts: [(AnnotationShortcut, NSMenuItem)] = [
+            (.toggleMode, annotationModeItem), (.copyDraft, copyAnnotationsItem), (.pasteDraft, pasteAnnotationsItem),
+        ]
+        for (shortcut, menuItem) in shortcuts {
+            let available = registered.contains(shortcut)
+            menuItem.keyEquivalent = available ? shortcut.keyEquivalent : ""
+            menuItem.keyEquivalentModifierMask = AnnotationShortcut.modifiers
+            menuItem.toolTip = available ? nil : "The global shortcut is unavailable."
+        }
+    }
+
+    var hasLast: Bool { lastLine.representedObject != nil }
+
     func setLast(_ text: String) {
+        lastLine.representedObject = text
         lastLine.title = "Last: \(text.prefix(80))"
         lastLine.toolTip = text
         lastLine.isHidden = false
@@ -130,9 +182,28 @@ final class StatusUI: NSObject {
     @objc private func permissions() { onPermissions() }
     @objc private func toggleLaunchAtLogin() { onToggleLaunchAtLogin() }
     @objc private func toggleLocalWhisper() { onToggleLocalWhisper() }
+    @objc private func toggleAnnotationMode() { onToggleAnnotationMode() }
+    @objc private func copyAnnotations() { onCopyAnnotations() }
+    @objc private func pasteAnnotations() { onPasteAnnotations() }
+    @objc private func newAnnotationDraft() { onNewAnnotationDraft() }
+    @objc private func copyLast(_ sender: NSMenuItem) {
+        if let text = sender.representedObject as? String {
+            Inserter.copyToClipboard(text)
+        }
+    }
 }
 
-extension StatusUI: NSMenuDelegate {
+extension StatusUI: NSMenuDelegate, NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem === newAnnotationDraftItem {
+            switch currentDisplay {
+            case .recording, .processing: return false
+            default: return annotationCount > 0
+            }
+        }
+        return true
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
         let missing = Permissions.missing
         permissionsItem.isHidden = missing.isEmpty

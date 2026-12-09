@@ -5,13 +5,13 @@ public struct HistoryEntry: Codable, Equatable, Sendable {
     public var durationSec: Double
     public var text: String?
     public var engine: String?
-    public var model: String
+    public var model: String?
     public var insertMode: InsertMode
     public var inserted: Bool
     public var frontApp: String?
     public var error: String?
 
-    public init(date: Date, durationSec: Double, text: String?, engine: String?, model: String,
+    public init(date: Date, durationSec: Double, text: String?, engine: String?, model: String?,
                 insertMode: InsertMode, inserted: Bool, frontApp: String?, error: String?) {
         self.date = date
         self.durationSec = durationSec
@@ -25,7 +25,7 @@ public struct HistoryEntry: Codable, Equatable, Sendable {
     }
 }
 
-/// One folder per dictation: audio.wav + text.txt + meta.json.
+/// One folder per history entry, with audio when available.
 public struct HistoryStore: Sendable {
     public let root: URL
 
@@ -36,7 +36,7 @@ public struct HistoryStore: Sendable {
     /// Moves `audio` into the entry folder, or deletes it when `keepAudio` is off and transcription succeeded.
     /// Audio of a failed dictation is always kept so it can be retried.
     @discardableResult
-    public func save(_ entry: HistoryEntry, audio: URL, keepAudio: Bool) throws -> URL {
+    public func save(_ entry: HistoryEntry, audio: URL?, keepAudio: Bool) throws -> URL {
         let fm = FileManager.default
         let dir = root.appending(path: Self.folderName(for: entry.date))
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -50,12 +50,29 @@ public struct HistoryStore: Sendable {
         try encoder.encode(entry).write(to: dir.appending(path: "meta.json"), options: .atomic)
 
         // Audio is touched last: if writing text or meta failed, the recording is still there to recover.
-        if keepAudio || entry.error != nil {
-            try fm.moveItem(at: audio, to: dir.appending(path: "audio.wav"))
-        } else {
-            try fm.removeItem(at: audio)
+        if let audio {
+            if keepAudio || entry.error != nil {
+                try fm.moveItem(at: audio, to: dir.appending(path: "audio.wav"))
+            } else {
+                try fm.removeItem(at: audio)
+            }
         }
         return dir
+    }
+
+    public func latestText() -> String? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+        ) else { return nil }
+        let formatter = Self.formatter()
+        for entry in entries.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+            guard formatter.date(from: entry.lastPathComponent) != nil else { continue }
+            if let text = try? String(contentsOf: entry.appending(path: "text.txt"), encoding: .utf8),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
+        }
+        return nil
     }
 
     /// Drops audio older than `audioDays` and whole entries older than `historyDays`; 0 keeps forever.

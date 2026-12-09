@@ -154,6 +154,21 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: bad.appending(path: "audio.wav").path))
     }
 
+    func testLatestTextSkipsEntriesWithoutASuccessfulTranscription() throws {
+        let dir = try tempDir()
+        let store = HistoryStore(root: dir.appending(path: "History"))
+        XCTAssertNil(store.latestText())
+        let fullText = String(repeating: "Длинная фраза. ", count: 10)
+        var latest = entry(text: fullText, error: nil)
+        _ = try store.save(latest, audio: try fakeAudio(in: dir), keepAudio: false)
+        latest.date = latest.date.addingTimeInterval(1)
+        latest.text = nil
+        latest.error = "connection failed"
+        _ = try store.save(latest, audio: try fakeAudio(in: dir), keepAudio: false)
+
+        XCTAssertEqual(store.latestText(), fullText)
+    }
+
     func testFailedHistoryWritesPreserveSourceAudio() throws {
         let dir = try tempDir()
         let store = HistoryStore(root: dir.appending(path: "History"))

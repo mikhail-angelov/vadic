@@ -64,6 +64,40 @@ final class EngineTests: XCTestCase {
         XCTAssertNotNil(result.fallbackReason)
     }
 
+    func testConfiguredGigaAMReplacesWhisperCLIWhenServerIsDown() async throws {
+        let dir = try tempDir()
+        let wav = dir.appending(path: "test audio.wav")
+        try Data([0, 1]).write(to: wav)
+        StubProtocol.handler = { _ in throw URLError(.cannotConnectToHost) }
+        var config = engineConfig(dir: dir)
+        config.gigaAMFallback = .init(
+            pythonBinary: try script(in: dir, #"test "$HF_HUB_OFFLINE" = 1 && printf '%s | %s\n' "$3" "$4""#),
+            modelDirectory: dir.appending(path: "GigaAM model").path
+        )
+
+        let result = try await WhisperEngine(config: config, language: "ru", prompt: "", session: .stubbed).transcribe(wav)
+
+        XCTAssertEqual(result.engine, "gigaam")
+        XCTAssertNotNil(result.fallbackReason)
+        XCTAssertEqual(result.text, "\(try XCTUnwrap(config.gigaAMFallback).modelDirectory) | \(wav.path)")
+    }
+
+    func testGigaAMOnRealFallback() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let python = env["VADIC_GIGAAM_PYTHON"], let models = env["VADIC_GIGAAM_MODELS"] else {
+            throw XCTSkip("set VADIC_GIGAAM_PYTHON and VADIC_GIGAAM_MODELS")
+        }
+        let wav = try XCTUnwrap(Bundle.module.url(forResource: "Fixtures/vocabulary-ru", withExtension: "wav"))
+        var config = engineConfig(dir: try tempDir())
+        config.gigaAMFallback = .init(pythonBinary: python, modelDirectory: models)
+
+        let result = try await WhisperEngine(config: config, language: "ru", prompt: "").transcribe(wav)
+
+        XCTAssertEqual(result.engine, "gigaam")
+        XCTAssertNotNil(result.fallbackReason)
+        XCTAssertTrue(result.text.lowercased().contains("проверка диктовки"), result.text)
+    }
+
     func testCLIGetsVadFlags() async throws {
         let dir = try tempDir()
         let wav = dir.appending(path: "a.wav")

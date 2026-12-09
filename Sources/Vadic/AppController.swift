@@ -3,6 +3,11 @@ import VadicCore
 
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate {
+    private enum AnnotationOutput {
+        case copy(clipboardChangeCount: Int)
+        case paste(target: pid_t)
+    }
+
     private let paths = Paths.standard
     private let recorder = Recorder()
     private let muter = OutputMuter()
@@ -17,6 +22,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var sigterm: DispatchSourceSignal?
     private var recordingLimit: Timer?
     private var reloadPending = false
+    private var annotationMode = false
+    private var recordingIsAnnotation = false
+    private var annotationDraft: AnnotationDraft?
+    private var pendingAnnotationOutput: AnnotationOutput?
+    private var annotationPaste: Task<Void, Never>?
+    private var annotationModeNoticePending = false
     private var serverStartup: Task<Void, Never>?
     private var processing: Task<Void, Never>?
     private var isTerminating = false
@@ -35,6 +46,10 @@ final class AppController: NSObject, NSApplicationDelegate {
             try? FileManager.default.createDirectory(at: paths.history, withIntermediateDirectories: true)
             NSWorkspace.shared.open(paths.history)
         }
+        ui.onToggleAnnotationMode = { [unowned self] in toggleAnnotationMode() }
+        ui.onCopyAnnotations = { [unowned self] in copyAnnotations() }
+        ui.onPasteAnnotations = { [unowned self] in requestAnnotationPaste() }
+        ui.onNewAnnotationDraft = { [unowned self] in newAnnotationDraft() }
         ui.onPermissions = { Permissions.explainMissing() }
         ui.onToggleLocalWhisper = { [unowned self] in
             guard var updated = self.config else { return }
@@ -51,11 +66,24 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
 
         reload()
+        do {
+            let draft = try AnnotationDraft(url: paths.root.appending(path: "annotations.json"))
+            annotationDraft = draft
+            ui.annotationCount = draft.fragments.count
+        } catch {
+            display(.error("could not load annotations: \(error.localizedDescription)"))
+        }
         bundleWatcher.start()
         do { try LaunchAtLogin.enableOnFirstLaunch() } catch { ui.show(.error("launch at login: \(error.localizedDescription)")) }
         let store = HistoryStore(root: paths.history)
         let config = config!
-        Task.detached { store.prune(audioDays: config.audioRetentionDays, historyDays: config.historyRetentionDays) }
+        Task {
+            let lastText = await Task.detached {
+                store.prune(audioDays: config.audioRetentionDays, historyDays: config.historyRetentionDays)
+                return store.latestText()
+            }.value
+            if let lastText, !ui.hasLast { ui.setLast(lastText) }
+        }
         Task {
             await Permissions.request()
             Permissions.explainMissing()
@@ -67,6 +95,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         reloadPending = false
         serverStartup?.cancel()
         processing?.cancel()
+        annotationPaste?.cancel()
         hotkey?.stop()
         stopRecordingLimit()
         recorder.cancel()
@@ -75,10 +104,12 @@ final class AppController: NSObject, NSApplicationDelegate {
         let engine = engine
         let serverStartup = serverStartup
         let processing = processing
+        let annotationPaste = annotationPaste
         Task {
             await engine.shutdown()
             await serverStartup?.value
             await processing?.value
+            await annotationPaste?.value
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -127,8 +158,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         hotkey.onPress = { [unowned self] in startRecording() }
         hotkey.onRelease = { [unowned self] in finishRecording() }
         hotkey.onInterrupt = { [unowned self] in cancelRecording() }
+        hotkey.onAnnotationShortcut = { [unowned self] shortcut in
+            switch shortcut {
+            case .toggleMode: toggleAnnotationMode()
+            case .copyDraft: copyAnnotations()
+            case .pasteDraft: requestAnnotationPaste()
+            }
+        }
         hotkey.start()
         self.hotkey = hotkey
+        ui.setRegisteredShortcuts(hotkey.registeredShortcuts)
 
         if let loadError { ui.show(.error(loadError)) }
     }
@@ -137,7 +176,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// so a reload waits until the app is idle.
     private func requestReload() {
         guard !isTerminating else { return }
-        if machine.state == .idle {
+        if machine.state == .idle, annotationPaste == nil {
             reload()
         } else {
             reloadPending = true
@@ -147,7 +186,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Every way back to idle goes through here, so a deferred reload is never forgotten.
     private func returnToIdle(showing state: StatusUI.Display = .idle) {
         display(state)
-        guard reloadPending else { return }
+        let showNotice = if case .idle = state { true } else { false }
+        if let pendingAnnotationOutput {
+            self.pendingAnnotationOutput = nil
+            outputAnnotations(pendingAnnotationOutput, showNotice: showNotice)
+        } else if annotationModeNoticePending, showNotice {
+            showAnnotationModeNotice()
+        }
+        annotationModeNoticePending = false
+        guard reloadPending, annotationPaste == nil else { return }
         reloadPending = false
         reload()
     }
@@ -167,10 +214,124 @@ final class AppController: NSObject, NSApplicationDelegate {
         overlay?.show(state)
     }
 
-    private func startRecording() {
+    private func toggleAnnotationMode() {
         guard !isTerminating else { return }
+        guard annotationDraft != nil else {
+            display(.error("the annotation draft could not be loaded"))
+            return
+        }
+        annotationMode.toggle()
+        ui.setAnnotationMode(annotationMode)
+        if machine.state == .idle {
+            showAnnotationModeNotice()
+        } else {
+            annotationModeNoticePending = true
+        }
+    }
+
+    private func showAnnotationModeNotice() {
+        overlay?.showNotice(annotationMode ? "Annotations" : "Dictation",
+                            symbol: annotationMode ? "doc.text" : "mic")
+    }
+
+    private func copyAnnotations() {
+        outputAnnotations(.copy(clipboardChangeCount: NSPasteboard.general.changeCount))
+    }
+
+    private func requestAnnotationPaste() {
+        guard !isTerminating else { return }
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            overlay?.showNotice("Focus a text field to paste annotations", symbol: "doc.on.clipboard")
+            return
+        }
+        outputAnnotations(.paste(target: app.processIdentifier))
+    }
+
+    private func outputAnnotations(_ output: AnnotationOutput, showNotice: Bool = true) {
+        guard !isTerminating, annotationPaste == nil else { return }
+        guard machine.state == .idle else {
+            pendingAnnotationOutput = output
+            return
+        }
+        guard let draft = annotationDraft, !draft.fragments.isEmpty else {
+            if showNotice { overlay?.showNotice("Annotation draft is empty", symbol: "doc.text") }
+            return
+        }
+        switch output {
+        case .copy(let clipboardChangeCount):
+            guard clipboardChangeCount == NSPasteboard.general.changeCount else {
+                if showNotice { overlay?.showNotice("Clipboard changed. Copy annotations again.", symbol: "doc.on.clipboard") }
+                return
+            }
+            let copied = Inserter.copyToClipboard(draft.text)
+            guard showNotice else { return }
+            if copied {
+                overlay?.showNotice("Annotations copied", symbol: "checkmark")
+            } else {
+                display(.error("could not copy annotations"))
+            }
+        case .paste(let target):
+            pasteAnnotations(draft.text, into: target)
+        }
+    }
+
+    private func pasteAnnotations(_ text: String, into target: pid_t) {
+        annotationPaste = Task {
+            var outcome = StatusUI.Display.idle
+            do {
+                try Task.checkCancellation()
+                guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == target else {
+                    throw EngineError("focus changed before pasting annotations")
+                }
+                _ = try await Inserter.insert(text, mode: .paste, pressReturn: false)
+                try Task.checkCancellation()
+                let entry = HistoryEntry(date: Date(), durationSec: 0, text: text, engine: nil, model: nil,
+                                         insertMode: .paste, inserted: true, frontApp: app.bundleIdentifier, error: nil)
+                do {
+                    try HistoryStore(root: paths.history).save(entry, audio: nil, keepAudio: false)
+                    try annotationDraft?.clear()
+                    ui.annotationCount = 0
+                    ui.setLast(text)
+                } catch {
+                    throw EngineError("annotations pasted, draft kept: \(error.localizedDescription)")
+                }
+            } catch {
+                outcome = .error(error.localizedDescription)
+            }
+            annotationPaste = nil
+            guard !isTerminating else { return }
+            returnToIdle(showing: outcome)
+            if case .idle = outcome {
+                overlay?.showNotice("Annotations pasted · Draft cleared", symbol: "checkmark")
+            }
+        }
+    }
+
+    private func newAnnotationDraft() {
+        guard !isTerminating, machine.state == .idle, annotationPaste == nil,
+              annotationDraft?.fragments.isEmpty == false else { return }
+        let alert = NSAlert()
+        alert.messageText = "Start a new annotation draft?"
+        alert.informativeText = "This clears all fragments from the current draft."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Start New Draft")
+        NSApp.activate()
+        guard alert.runModal() == .alertSecondButtonReturn, !isTerminating,
+              machine.state == .idle, annotationPaste == nil else { return }
+        do {
+            try annotationDraft?.clear()
+            ui.annotationCount = 0
+        } catch {
+            display(.error("could not clear annotations: \(error.localizedDescription)"))
+        }
+    }
+
+    private func startRecording() {
+        guard !isTerminating, annotationPaste == nil else { return }
         let now = Date()
         guard machine.startRecording(at: now) else { return }
+        recordingIsAnnotation = annotationMode
         if config.muteWhileRecording { muter.mute() }
         do {
             try recorder.start(to: paths.recordings.appending(path: "\(UUID().uuidString).wav"))
@@ -217,16 +378,18 @@ final class AppController: NSObject, NSApplicationDelegate {
         let config = config!
         let engine = engine
         let serverStartup = serverStartup
+        let savesAnnotation = recordingIsAnnotation
         processing = Task {
             await serverStartup?.value
-            let outcome = await process(recording, config: config, engine: engine)
+            let outcome = await process(recording, config: config, engine: engine, savesAnnotation: savesAnnotation)
             machine.finishProcessing()
             guard !isTerminating else { return }
             returnToIdle(showing: outcome)
         }
     }
 
-    private func process(_ recording: Recording, config: Config, engine: WhisperEngine) async -> StatusUI.Display {
+    private func process(_ recording: Recording, config: Config, engine: WhisperEngine,
+                         savesAnnotation: Bool) async -> StatusUI.Display {
         var entry = HistoryEntry(date: Date(), durationSec: recording.durationSec, text: nil, engine: nil,
                                  model: config.engine.modelPath, insertMode: config.insertMode, inserted: false,
                                  frontApp: nil, error: nil)
@@ -237,24 +400,37 @@ final class AppController: NSObject, NSApplicationDelegate {
             let result = try await engine.transcribe(recording.url)
             try Task.checkCancellation()
             entry.engine = result.engine
+            if result.engine == "gigaam", let gigaAM = config.engine.gigaAMFallback {
+                entry.model = gigaAM.modelDirectory
+            }
             let text = Replacer.apply(config.replacements, to: result.text)
             guard !text.isEmpty else { throw EngineError("nothing recognized") }
             entry.text = text
             ui.setLast(text)
-            // Insert wherever focus is now, even if the user switched apps while speaking.
-            entry.frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            do {
-                // A sent message (Return) needs no separator before the next dictation.
-                let typed = config.appendSpace && !config.pressReturn ? text + " " : text
-                entry.inserted = try await Inserter.insert(typed, mode: config.insertMode, pressReturn: config.pressReturn)
-            } catch {
-                if isTerminating { throw error }
-                // Never lose dictated text: leave it on the clipboard for a manual paste.
-                _ = try? await Inserter.insert(text, mode: .clipboard, pressReturn: false)
-                throw EngineError("\(error.localizedDescription). The text is on the clipboard")
+            if savesAnnotation {
+                do {
+                    try annotationDraft?.append(text)
+                    ui.annotationCount = annotationDraft?.fragments.count ?? 0
+                } catch {
+                    throw EngineError("could not save annotation: \(error.localizedDescription)")
+                }
+            } else {
+                // Insert wherever focus is now, even if the user switched apps while speaking.
+                entry.frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                do {
+                    // A sent message (Return) needs no separator before the next dictation.
+                    let typed = config.appendSpace && !config.pressReturn ? text + " " : text
+                    entry.inserted = try await Inserter.insert(typed, mode: config.insertMode, pressReturn: config.pressReturn)
+                } catch {
+                    if isTerminating { throw error }
+                    // Never lose dictated text: leave it on the clipboard for a manual paste.
+                    _ = try? await Inserter.insert(text, mode: .clipboard, pressReturn: false)
+                    throw EngineError("\(error.localizedDescription). The text is on the clipboard")
+                }
             }
             if let reason = result.fallbackReason {
-                display = .error("server failed, used whisper-cli: \(reason)")
+                let fallback = result.engine == "gigaam" ? "GigaAM" : "whisper-cli"
+                display = .savedAfterFallback(engine: fallback, reason: reason)
             }
         } catch {
             entry.error = error.localizedDescription

@@ -71,7 +71,15 @@ Tips:
 - A recording stops by itself after 20 minutes and is transcribed as usual.
 - If typing fails, the text is left on the clipboard, so nothing you said is lost.
 
-The menu-bar icon shows the state: ready, transcribing, downloading or an error. Its menu has the last dictation, **Open Config**, **Reload Config**, **Open History**, **Use Local Whisper**, **Launch at Login** and **Quit Vadic**. Mode changes during a dictation apply after it finishes.
+The menu-bar icon shows the current mode and changes while Vadic is recording, transcribing, downloading or reporting an error. The menu shows the latest text and has **Annotations**, **Configuration**, **Open History** and **Quit Vadic**. **Configuration** contains the config file commands, **Use Local Whisper** and **Launch at Login**. Changes to **Use Local Whisper** apply after any current dictation finishes.
+
+### Collect annotations
+
+Press **Control–Shift–A** or choose **Annotations → Annotation Mode** to switch between dictation (microphone icon) and annotations (document icon). Hold the same push-to-talk key to record. Each annotation becomes a separate paragraph in the saved draft. A recording keeps the mode that was active when it started.
+
+Press **Control–Shift–C** or choose **Annotations → Copy Annotations** to copy the draft and keep collecting. If you copy something else while Vadic is still transcribing, the newer clipboard contents take priority.
+
+Press **Control–Shift–V** or choose **Annotations → Paste and Clear Draft** to paste the collected text into the active app. Vadic saves the whole draft in **History** before clearing it. Both commands wait for a transcription in progress. The **Annotations** menu shows the fragment count and offers **New Annotation Draft…**. The draft stays available when you switch back to dictation or restart Vadic.
 
 Vadic starts with macOS: on its first launch it adds itself to System Settings → General → Login Items. Uncheck **Launch at Login** in its menu, or switch it off in System Settings, and it stays off. Install Vadic in `/Applications` before the first launch (Homebrew does), so the login item points at its final location.
 
@@ -99,18 +107,21 @@ Settings live in `~/Library/Application Support/Vadic/config.json`, created on f
 | `engine.vadModelPath` | `Models/ggml-silero-v5.1.2.bin` | Voice-activity model; `null` turns VAD off |
 | `engine.serverURL` | from private `.env` at install/build time | Direct GX10 LAN endpoint |
 | `engine.startServer` | `false` | Start a local server; the menu sets this to `true` and the URL to `http://127.0.0.1:8178` in local mode |
+| `engine.gigaAMFallback` | unset | Use local GigaAM v3 E2E CTC for Russian dictation when the server is unavailable |
 
 Set up the GX10 service and LAN client using [these instructions](docs/GX10-WHISPER.md).
 Existing configurations keep their saved values; the client setup selects the server without changing your vocabulary or other preferences.
-When the remote server is unreachable or busy with Studio work, Vadic falls back to local `whisper-cli` and reports the reason.
+When the remote server is unreachable or busy with Studio work, Vadic uses the configured local fallback. Once the transcript is saved, the popover shows a red server warning and a green confirmation with the local engine's name. The default is `whisper-cli`. To use GigaAM, set `engine.gigaAMFallback` to an object with `pythonBinary` (a Python executable with `onnx-asr` and `silero-vad`) and `modelDirectory` (the local GigaAM v3 E2E CTC ONNX model directory).
 Switching off **Use Local Whisper** restores the configured LAN address; custom server addresses can be entered in the config.
+Click the most recent dictation in the menu to copy its full text.
 
 ## Files
 
 Everything is under `~/Library/Application Support/Vadic/`:
 
 - `config.json`: settings;
-- `History/<timestamp>/`: `audio.wav`, `text.txt` and `meta.json` for each dictation;
+- `annotations.json`: the current annotation draft;
+- `History/<timestamp>/`: saved dictations and pasted annotation drafts, with `audio.wav` when retained;
 - `Models/`: downloaded models;
 - `whisper-server.log`: speech-server log.
 

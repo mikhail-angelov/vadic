@@ -18,7 +18,7 @@ public struct Transcription: Equatable, Sendable {
     public let fallbackReason: String?
 }
 
-/// Keeps a `whisper-server` alive and transcribes through it, falling back to `whisper-cli`.
+/// Transcribes through Whisper's HTTP API with a local subprocess as a fallback.
 public actor WhisperEngine {
     public private(set) var config: EngineConfig
     private var language: String
@@ -46,10 +46,14 @@ public actor WhisperEngine {
         } catch {
             serverError = error.localizedDescription
         }
+        let gigaAM = language == "ru" ? config.gigaAMFallback : nil
         do {
-            return Transcription(text: try await viaCLI(wav), engine: "cli", fallbackReason: serverError)
+            let process = try gigaAM.map { try gigaAMProcess($0, wav: wav) } ?? whisperProcess(wav)
+            let text = try await viaCLI(process)
+            return Transcription(text: text, engine: gigaAM == nil ? "cli" : "gigaam", fallbackReason: serverError)
         } catch {
-            throw EngineError("whisper-server: \(serverError); whisper-cli: \(error.localizedDescription)")
+            let fallback = gigaAM == nil ? "whisper-cli" : "GigaAM"
+            throw EngineError("whisper-server: \(serverError); \(fallback): \(error.localizedDescription)")
         }
     }
 
@@ -152,9 +156,7 @@ public actor WhisperEngine {
         return config.timeoutSec + Double(bytes) / 32_000
     }
 
-    private func viaCLI(_ wav: URL) async throws -> String {
-        try checkRunning()
-        guard cli == nil else { throw EngineError("whisper-cli is already transcribing") }
+    private func whisperProcess(_ wav: URL) throws -> Process {
         try checkExecutable(config.cliBinary)
         try checkModel()
         var args = ["-m", config.modelPath, "-f", wav.path, "-l", language, "-nt", "-np"] + (try vadArguments())
@@ -162,6 +164,39 @@ public actor WhisperEngine {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: config.cliBinary)
         process.arguments = args
+        return process
+    }
+
+    private func gigaAMProcess(_ settings: EngineConfig.GigaAMFallback, wav: URL) throws -> Process {
+        guard FileManager.default.isExecutableFile(atPath: settings.pythonBinary) else {
+            throw EngineError("Python executable not found: \(settings.pythonBinary)")
+        }
+        let script = """
+        from importlib.util import find_spec
+        from pathlib import Path
+        import sys
+
+        import onnx_asr
+
+        providers = ["CPUExecutionProvider"]
+        model = onnx_asr.load_model("gigaam-v3-e2e-ctc", Path(sys.argv[1]), providers=providers)
+        vad_path = Path(next(iter(find_spec("silero_vad").submodule_search_locations))) / "data"
+        vad = onnx_asr.load_vad("silero", vad_path, providers=providers)
+        recognizer = model.with_vad(vad, batch_size=1)
+        print(" ".join(segment.text for segment in recognizer.recognize(sys.argv[2])))
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: settings.pythonBinary)
+        process.arguments = ["-c", script, settings.modelDirectory, wav.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["HF_HUB_OFFLINE"] = "1"
+        process.environment = environment
+        return process
+    }
+
+    private func viaCLI(_ process: Process) async throws -> String {
+        try checkRunning()
+        guard cli == nil else { throw EngineError("local recognition is already running") }
         // Launch without suspending the actor: shutdown must see an already started child.
         let (child, output) = try ProcessRunner.start(process)
         cli = child
